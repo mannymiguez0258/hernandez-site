@@ -1495,7 +1495,7 @@ function generate() {
   const SEP = '\n\n⸻\n\n';
   const wx = document.getElementById('rWeather').value.trim();
   const _P=curProj();
-  let r = 'PROJECT: ' + ((_P.addr||_P.name)||'') + '\nADDRESS: ' + (_P.city||'') + '\nDATE: ' + dateStr + (wx ? '\nWEATHER: ' + wx : '') + '\nDAILY REPORT';
+  let r = 'PROJECT: ' + (_P.name||'') + '\nADDRESS: ' + [_P.addr,_P.city].filter(Boolean).join(', ') + '\nDATE: ' + dateStr + (wx ? '\nWEATHER: ' + wx : '') + '\nDAILY REPORT';
   let mp = 'Manpower on Site\n\n';
   document.querySelectorAll('.mp-row').forEach(row => {
     const role = row.querySelector('.role').value.trim();
