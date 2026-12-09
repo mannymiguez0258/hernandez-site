@@ -302,6 +302,16 @@ body[data-theme=paper] .tlogo { filter: invert(1); }
 .pi-d { font-size: 15px; font-weight: 700; color: var(--txt); line-height: 1.35; }
 .pi.done .pi-d { text-decoration: line-through; color: var(--mut); }
 .pi-m { font-size: 12px; color: var(--mut); margin-top: 3px; }
+.pi.late { border-left-color: #e5484d; }
+.pi-late { color: #e5484d; font-weight: 700; }
+.pi-imgs { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
+.pi-imgs .aft { outline: 2px solid var(--ok); }
+.subsend { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.subsend:last-child { border-bottom: 0; }
+.subsend .sn { font-weight: 700; color: var(--txt); }
+.subsend .sc { font-size: 12px; color: var(--mut); }
+.cdot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #666; margin-right: 6px; vertical-align: middle; }
+.cdot.ok { background: #30a46c; } .cdot.busy { background: #f5a524; } .cdot.err { background: #e5484d; }
 .rf { border: 1px solid var(--line); border-left: 4px solid var(--acc); border-radius: var(--rs); background: var(--card); padding: 12px; margin-bottom: 10px; }
 .rf.done { border-left-color: var(--ok); }
 .rf.late { border-left-color: var(--bad); }
@@ -433,6 +443,20 @@ body[data-theme=paper] .tlogo { filter: invert(1); }
 </div>
 
 <div class="pg" id="pg-projects">
+  <div class="card" id="cloudCard">
+    <h2>Cloud Backup &amp; Sync</h2>
+    <div id="cloudOut">
+      <div class="note" style="margin-top:0;">Sign in to back up every project, log, punch item and photo, and see the same data on your phone and PC.</div>
+      <div class="field"><label>Email</label><input id="cloudEmail" type="email" autocomplete="username" placeholder="you@email.com"></div>
+      <div class="field"><label>Password</label><input id="cloudPw" type="password" autocomplete="current-password" placeholder="6+ characters"></div>
+      <div class="toolbar"><button class="btn" onclick="cloudSignIn(false)">Sign In</button> <button class="ghost btn" onclick="cloudSignIn(true)">Create Account</button></div>
+    </div>
+    <div id="cloudIn" style="display:none;">
+      <div class="note" style="margin-top:0;"><span class="cdot" id="cloudDot"></span><span id="cloudStatus">—</span><br>Signed in as <b id="cloudWho"></b></div>
+      <div class="toolbar"><button class="btn" onclick="cloudSyncAll(false)">Sync Now</button> <button class="ghost btn" onclick="cloudSignOut()">Sign Out</button></div>
+    </div>
+    <div class="note" id="cloudMsg"></div>
+  </div>
   <div class="card">
     <h2>Your Projects</h2>
     <div id="projList"></div>
@@ -601,6 +625,7 @@ body[data-theme=paper] .tlogo { filter: invert(1); }
     <div class="field"><label>What needs fixing</label><input id="pnDesc" placeholder="e.g. Touch up paint by master door"></div>
     <div class="field"><label>Room / Area</label><select id="pnRoom"></select></div>
     <div class="field"><label>Assign to</label><input id="pnWho" placeholder="e.g. Acli, Eric, JJ" list="pnWhoList"><datalist id="pnWhoList"></datalist></div>
+    <div class="field"><label>Due date (optional)</label><input type="date" id="pnDue"></div>
     <div class="toolbar">
       <button class="btn" onclick="savePunch()" id="pnSaveBtn">Add Item</button>
       <button class="ghost btn" onclick="pnAttachPhoto()">&#128247; Photo</button>
@@ -616,7 +641,13 @@ body[data-theme=paper] .tlogo { filter: invert(1); }
     <select id="punchRoomFilter" onchange="setPunchRoomFilter(this.value)"></select>
     <button class="ghost btn sm" onclick="copyPunch(this)">Copy for WhatsApp</button>
   </div>
+  <div class="card" id="punchSendCard" style="display:none;">
+    <h2>Send to Subs</h2>
+    <div class="note" style="margin-top:0;">Each person gets only their own open items. Photo links are included when cloud sync is on.</div>
+    <div id="punchSend"></div>
+  </div>
   <div id="punchList"></div>
+  <input type="file" id="punchAfterInput" accept="image/*" style="display:none" onchange="punchAfterPicked(this.files); this.value='';">
 </div>
 
 <div class="pg" id="pg-rfi">
@@ -694,6 +725,26 @@ body[data-theme=paper] .tlogo { filter: invert(1); }
   <div class="mk-wrap"><canvas id="mkCanvas"></canvas></div>
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+/* ============ cloud sync (Supabase) — part 1: storage hooks, loaded before the app ============ */
+const SB_URL = 'https://wwwcpxzpayhcznqfwxag.supabase.co';
+const SB_KEY = 'sb_publishable_lxPGIgVhbI76e8XB10XYUQ_tfvMf1I9';
+const CLOUD = { sb: null, user: null, ready: false, dirty: new Set(), timer: null, busy: false, status: 'off', applying: false, quiet: true, syncing: false };
+const _lsSet = Storage.prototype.setItem, _lsRemove = Storage.prototype.removeItem, _lsGet = Storage.prototype.getItem;
+function cloudSynced(k){ return k === 'hernandez_mobile_v1' || (typeof k === 'string' && k.indexOf('hmp_') === 0); }
+function cloudTs(){ try { return JSON.parse(_lsGet.call(localStorage, 'cloud_ts') || '{}'); } catch(e){ return {}; } }
+function cloudSetTs(k, ms){ const t = cloudTs(); t[k] = ms; _lsSet.call(localStorage, 'cloud_ts', JSON.stringify(t)); }
+function cloudMark(k){
+  if (CLOUD.applying || CLOUD.quiet) return;
+  cloudSetTs(k, Date.now());
+  CLOUD.dirty.add(k);
+  if (CLOUD.user){ clearTimeout(CLOUD.timer); CLOUD.timer = setTimeout(cloudPush, 1500); }
+}
+Storage.prototype.setItem = function(k, v){ _lsSet.call(this, k, v); if (this === localStorage && cloudSynced(k)) cloudMark(k); };
+Storage.prototype.removeItem = function(k){ _lsRemove.call(this, k); if (this === localStorage && cloudSynced(k)) cloudMark(k); };
+try { CLOUD.sb = window.supabase.createClient(SB_URL, SB_KEY, { auth: { persistSession: true, autoRefreshToken: true } }); } catch(e){ console.warn('[cloud] supabase not loaded', e); }
+</script>
 <script>
 const LS = 'hernandez_mobile_v1';
 const META_KEY = 'hmp_meta';
@@ -1188,7 +1239,7 @@ function savePunch(){
   if(!desc){ alert('Describe the item first.'); return; }
   const editing = editingPunchId;
   const prev = editing ? state.punch.find(p=>p.id===editing) : null;
-  const rec = { id: editing||uid(), desc: desc, room: document.getElementById('pnRoom').value, who: document.getElementById('pnWho').value.trim(), done: prev?prev.done:false, date: prev?prev.date:todayStr(), photoId: prev?prev.photoId:null };
+  const rec = { id: editing||uid(), desc: desc, room: document.getElementById('pnRoom').value, who: document.getElementById('pnWho').value.trim(), due: document.getElementById('pnDue').value, done: prev?prev.done:false, closed: prev?prev.closed:null, date: prev?prev.date:todayStr(), photoId: prev?prev.photoId:null, afterId: prev?prev.afterId:null };
   const fin = () => {
     if(editing){ const i=state.punch.findIndex(p=>p.id===editing); if(i>=0) state.punch[i]=rec; }
     else state.punch.unshift(rec);
@@ -1202,7 +1253,7 @@ function savePunch(){
 }
 function clearPunchForm(){
   editingPunchId=null; pnPendingBlob=null;
-  document.getElementById('pnDesc').value=''; document.getElementById('pnRoom').value=''; document.getElementById('pnWho').value='';
+  document.getElementById('pnDesc').value=''; document.getElementById('pnRoom').value=''; document.getElementById('pnWho').value=''; document.getElementById('pnDue').value='';
   document.getElementById('pnPhotoNote').style.display='none';
   document.getElementById('punchFormTitle').textContent='Add Punch Item';
   document.getElementById('pnSaveBtn').textContent='Add Item';
@@ -1211,7 +1262,7 @@ function clearPunchForm(){
 function editPunch(id){
   const p=state.punch.find(x=>x.id===id); if(!p) return;
   editingPunchId=id;
-  document.getElementById('pnDesc').value=p.desc; document.getElementById('pnRoom').value=p.room||''; document.getElementById('pnWho').value=p.who||'';
+  document.getElementById('pnDesc').value=p.desc; document.getElementById('pnRoom').value=p.room||''; document.getElementById('pnWho').value=p.who||''; document.getElementById('pnDue').value=p.due||'';
   document.getElementById('punchFormTitle').textContent='Edit Punch Item';
   document.getElementById('pnSaveBtn').textContent='Update';
   document.getElementById('pnCancelBtn').style.display='';
@@ -1236,31 +1287,93 @@ function renderPunch(){
   else if(state.punchFilter==='done') list=list.filter(p=>p.done);
   if(state.punchRoom) list=list.filter(p=>p.room===state.punchRoom);
   const box=document.getElementById('punchList');
+  renderPunchSend();
   if(!list.length){ box.innerHTML='<div class="empty">'+(state.punch.length?'Nothing matches this filter.':'No punch items yet. Walk a room and add what needs fixing.')+'</div>'; return; }
   box.innerHTML='';
   list.forEach(p=>{
-    const div=document.createElement('div'); div.className='pi'+(p.done?' done':'');
+    const late = !p.done && p.due && p.due < todayStr();
+    const div=document.createElement('div'); div.className='pi'+(p.done?' done':'')+(late?' late':'');
     let th='';
     const ph=p.photoId ? photos.find(x=>x.id===p.photoId) : null;
-    if(ph){ const u=URL.createObjectURL(ph.blob); punchURLs.push(u); th='<img src="'+u+'" alt="">'; }
+    const af=p.afterId ? photos.find(x=>x.id===p.afterId) : null;
+    if(ph){ const u=URL.createObjectURL(ph.blob); punchURLs.push(u); th+='<img class="bef" src="'+u+'" alt="" title="Before">'; }
+    if(af){ const u=URL.createObjectURL(af.blob); punchURLs.push(u); th+='<img class="aft" src="'+u+'" alt="" title="After">'; }
+    if(th) th='<div class="pi-imgs">'+th+'</div>';
     div.innerHTML=(th||'')+
       '<div style="flex:1;min-width:0;">'+
         '<div class="pi-d">'+esc(p.desc)+'</div>'+
-        '<div class="pi-m">'+[p.room?esc(p.room):'', p.who?'&#8594; '+esc(p.who):'', fmtDay(p.date)].filter(Boolean).join(' &middot; ')+'</div>'+
+        '<div class="pi-m">'+[p.room?esc(p.room):'', p.who?'&#8594; '+esc(p.who):'', fmtDay(p.date), p.due?(late?'<span class="pi-late">DUE '+esc(fmtDay(p.due))+' — LATE</span>':'due '+esc(fmtDay(p.due))):'', p.done&&p.closed?'closed '+esc(fmtDay(p.closed)):''].filter(Boolean).join(' &middot; ')+'</div>'+
         '<div class="toolbar" style="margin-top:8px;">'+
           '<button class="btn sm" onclick="togglePunch(\''+p.id+'\')">'+(p.done?'Reopen':'Close ✓')+'</button> '+
+          (p.done?'':'<button class="ghost btn sm" onclick="closePunchWithPhoto(\''+p.id+'\')">&#128247; Close w/ photo</button> ')+
           '<button class="ghost btn sm" onclick="editPunch(\''+p.id+'\')">Edit</button> '+
           '<button class="danger btn sm" onclick="deletePunch(\''+p.id+'\')">Del</button>'+
         '</div></div>';
-    if(ph){ const u=div.querySelector('img').src; div.querySelector('img').onclick=()=>openLightbox(u, p.desc, ph.id); }
+    if(ph){ const im=div.querySelector('img.bef'); im.onclick=()=>openLightbox(im.src, 'Before: '+p.desc, ph.id); }
+    if(af){ const im=div.querySelector('img.aft'); im.onclick=()=>openLightbox(im.src, 'After: '+p.desc, af.id); }
     box.appendChild(div);
   });
+}
+let punchAfterFor = null;
+function closePunchWithPhoto(id){ if(!dbReady){ alert('Photo storage still loading — try again in a second.'); return; } punchAfterFor=id; document.getElementById('punchAfterInput').click(); }
+function punchAfterPicked(fl){
+  const f=(fl||[])[0]; const p=state.punch.find(x=>x.id===punchAfterFor); punchAfterFor=null;
+  if(!f||!p) return;
+  const ph = { id: uid(), blob: f, name:'punch-after.jpg', date: todayStr(), ts: Date.now(), trade:'', room: p.room||'', caption:'Punch fixed: '+p.desc };
+  photos.push(ph); p.afterId=ph.id; p.done=true; p.closed=todayStr();
+  idbPut('photos', ph).then(()=>{ save(); renderPhotos(); renderPunch(); toast('Closed with photo ✓'); }).catch(e=>alert('Could not save photo: '+e));
+}
+function punchPhoneFor(name){
+  const n=(name||'').toLowerCase().trim(); if(!n) return '';
+  const s=(state.subs||[]).find(x=>(x.name||'').toLowerCase().trim()===n || (x.trade||'').toLowerCase().trim()===n);
+  if(s && s.phone) return s.phone;
+  const c=(state.contacts||[]).find(x=>(x.n||'').toLowerCase().trim()===n);
+  return c && c.p ? c.p : '';
+}
+function renderPunchSend(){
+  const card=document.getElementById('punchSendCard'), box=document.getElementById('punchSend'); if(!card||!box) return;
+  const groups={};
+  state.punch.filter(p=>!p.done && p.who).forEach(p=>{ (groups[p.who]=groups[p.who]||[]).push(p); });
+  const names=Object.keys(groups).sort((a,b)=>a.localeCompare(b));
+  card.style.display = names.length ? '' : 'none';
+  box.innerHTML = names.map(n=>{
+    const g=groups[n], late=g.filter(p=>p.due&&p.due<todayStr()).length, ph=punchPhoneFor(n);
+    return '<div class="subsend"><div><div class="sn">'+esc(n)+'</div><div class="sc">'+g.length+' open'+(late?' &middot; <span class="pi-late">'+late+' late</span>':'')+(ph?' &middot; '+esc(ph):' &middot; no phone saved')+'</div></div>'+
+      '<button class="btn sm" onclick="sendPunchTo(\''+jsq(n)+'\', this)">'+(ph?'WhatsApp':'Copy')+'</button></div>';
+  }).join('');
+}
+async function punchPhotoLink(photoId){
+  try {
+    if(!photoId || typeof CLOUD==='undefined' || !CLOUD.user) return '';
+    if(!cloudUploaded().has(photoId)) return '';
+    const r = await CLOUD.sb.storage.from('media').createSignedUrl(CLOUD.user.id+'/photos/'+photoId, 60*60*24*14);
+    return r.data && r.data.signedUrl ? r.data.signedUrl : '';
+  } catch(e){ return ''; }
+}
+async function sendPunchTo(name, btn){
+  const list=state.punch.filter(p=>!p.done && p.who===name);
+  if(!list.length){ toast('No open items'); return; }
+  btn.disabled=true; const old=btn.textContent; btn.textContent='…';
+  const P=curProj();
+  let t='PUNCH LIST — '+(P.name||'')+'\n'+[P.addr,P.city].filter(Boolean).join(', ')+'\nFor: '+name+' — '+fmtDay(todayStr())+'\n';
+  for(let i=0;i<list.length;i++){
+    const p=list[i];
+    t+='\n'+(i+1)+'. '+(p.room?'['+p.room+'] ':'')+p.desc+(p.due?' — due '+fmtDay(p.due)+(p.due<todayStr()?' (LATE)':''):'');
+    const link=await punchPhotoLink(p.photoId); if(link) t+='\n   Photo: '+link;
+  }
+  t+='\n\nPlease send a photo when each item is fixed. Thank you.';
+  btn.disabled=false; btn.textContent=old;
+  const ph=punchPhoneFor(name).replace(/[^0-9]/g,'');
+  if(ph){ const num = ph.length===10 ? '1'+ph : ph; window.open('https://wa.me/'+num+'?text='+encodeURIComponent(t), '_blank'); return; }
+  const ok=()=>{ btn.textContent='Copied ✓'; setTimeout(()=>{btn.textContent=old;},1600); toast('Copied — save a phone for '+name+' under Subs or Calls to send directly'); };
+  if(navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(ok).catch(()=>legacyCopy(t, ok));
+  else legacyCopy(t, ok);
 }
 function copyPunch(btn){
   let list=state.punch.filter(p=>!p.done);
   if(state.punchRoom) list=list.filter(p=>p.room===state.punchRoom);
   if(!list.length){ toast('No open items'); return; }
-  const t='PUNCH LIST — '+fmtDay(todayStr())+(state.punchRoom?' — '+state.punchRoom:'')+'\n\n'+list.map(p=>'* '+(p.room&&!state.punchRoom?'['+p.room+'] ':'')+p.desc+(p.who?' — '+p.who:'')).join('\n');
+  const t='PUNCH LIST — '+fmtDay(todayStr())+(state.punchRoom?' — '+state.punchRoom:'')+'\n\n'+list.map(p=>'* '+(p.room&&!state.punchRoom?'['+p.room+'] ':'')+p.desc+(p.who?' — '+p.who:'')+(p.due?' (due '+fmtDay(p.due)+')':'')).join('\n');
   const ok=()=>{ btn.classList.add('copied'); btn.textContent='Copied ✓'; setTimeout(()=>{btn.classList.remove('copied');btn.textContent='Copy for WhatsApp';},1600); };
   if(navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(ok).catch(()=>legacyCopy(t, ok));
   else legacyCopy(t, ok);
@@ -2161,6 +2274,239 @@ renderLogs();
 renderBrief();
 navTo('today');
 /* v2 */
+</script>
+<script>
+/* ============ cloud sync (Supabase) — part 2: auth, push/pull, photos & files ============ */
+function cloudMsg(m){ const el = document.getElementById('cloudMsg'); if (el) el.textContent = m || ''; }
+function cloudSetStatus(s){
+  CLOUD.status = s;
+  const el = document.getElementById('cloudStatus'); if (el) el.textContent = s;
+  const dot = document.getElementById('cloudDot');
+  if (dot) dot.className = 'cdot ' + (s.indexOf('Synced') === 0 ? 'ok' : s.indexOf('Sync') === 0 ? 'busy' : (s.indexOf('error') >= 0 || s.indexOf('Offline') === 0) ? 'err' : '');
+}
+function cloudRenderCard(){
+  const out = document.getElementById('cloudOut'), inn = document.getElementById('cloudIn');
+  if (!out || !inn) return;
+  out.style.display = CLOUD.user ? 'none' : '';
+  inn.style.display = CLOUD.user ? '' : 'none';
+  const who = document.getElementById('cloudWho'); if (who && CLOUD.user) who.textContent = CLOUD.user.email || '';
+}
+async function cloudSignIn(create){
+  if (!CLOUD.sb){ cloudMsg('Cloud service did not load. Check your connection and reload.'); return; }
+  const email = document.getElementById('cloudEmail').value.trim();
+  const pw = document.getElementById('cloudPw').value;
+  if (!email || pw.length < 6){ cloudMsg('Enter your email and a password of at least 6 characters.'); return; }
+  cloudMsg(create ? 'Creating account…' : 'Signing in…');
+  const r = create ? await CLOUD.sb.auth.signUp({ email: email, password: pw })
+                   : await CLOUD.sb.auth.signInWithPassword({ email: email, password: pw });
+  if (r.error){ cloudMsg(r.error.message); return; }
+  if (!r.data.session){ cloudMsg('Account created. Open the confirmation email Supabase just sent you, tap the link, then come back and tap Sign In.'); return; }
+  document.getElementById('cloudPw').value = '';
+  CLOUD.user = r.data.session.user; cloudRenderCard(); cloudMsg('');
+  await cloudSyncAll(true);
+}
+async function cloudSignOut(){
+  if (!confirm('Sign out? Everything stays on this phone, it just stops syncing until you sign in again.')) return;
+  await cloudPush();
+  await CLOUD.sb.auth.signOut();
+  CLOUD.user = null; cloudRenderCard(); cloudSetStatus('Signed out');
+}
+
+/* ---- key/value data (projects, logs, punch, everything in localStorage) ---- */
+async function cloudPush(){
+  if (!CLOUD.user || !CLOUD.sb) return;
+  if (CLOUD.busy){ clearTimeout(CLOUD.timer); CLOUD.timer = setTimeout(cloudPush, 1500); return; }
+  const keys = [...CLOUD.dirty]; if (!keys.length) return;
+  CLOUD.dirty.clear(); CLOUD.busy = true; cloudSetStatus('Syncing…');
+  const ts = cloudTs();
+  const rows = keys.map(k => ({ user_id: CLOUD.user.id, key: k, value: _lsGet.call(localStorage, k), updated_at: new Date(ts[k] || Date.now()).toISOString() }));
+  try {
+    const r = await CLOUD.sb.from('app_kv').upsert(rows, { onConflict: 'user_id,key' });
+    if (r.error) throw r.error;
+    cloudSetStatus('Synced ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }));
+  } catch(e){
+    keys.forEach(k => CLOUD.dirty.add(k));
+    cloudSetStatus(navigator.onLine === false ? 'Offline — will sync when back online' : 'Sync error — will retry');
+    console.warn('[cloud] push', e);
+    clearTimeout(CLOUD.timer); CLOUD.timer = setTimeout(cloudPush, 20000);
+  } finally { CLOUD.busy = false; }
+}
+function cloudMergeMeta(localStr, cloudStr){
+  let L = {}, C = {};
+  try { L = JSON.parse(localStr) || {}; } catch(e){}
+  try { C = JSON.parse(cloudStr) || {}; } catch(e){}
+  const isBlank = p => {
+    if (!p || p.addr || p.city || p.target || p.name !== 'My Project') return false;
+    let st = {}; try { st = JSON.parse(_lsGet.call(localStorage, projKey(p.id)) || '{}') || {}; } catch(e){}
+    return ['punch','dailyLogs','walkNotes','subs','rfis','changes'].every(k => !Array.isArray(st[k]) || !st[k].length);
+  };
+  const out = { cur: null, projects: [] }, seen = new Set();
+  (C.projects || []).forEach(p => { if (!seen.has(p.id)){ seen.add(p.id); out.projects.push(p); } });
+  (L.projects || []).forEach(p => { if (!seen.has(p.id) && !isBlank(p)){ seen.add(p.id); out.projects.push(p); } });
+  out.cur = seen.has(L.cur) && !isBlank((L.projects || []).find(p => p.id === L.cur)) ? L.cur : (C.cur || (out.projects[0] && out.projects[0].id));
+  if (!out.projects.length) return localStr;
+  return JSON.stringify(out);
+}
+function cloudMergeKey(k, localStr, cloudStr){
+  if (k === META_KEY) return cloudMergeMeta(localStr, cloudStr);
+  try { return JSON.stringify(mergeState(JSON.parse(cloudStr) || {}, JSON.parse(localStr) || {})); } catch(e){ return cloudStr; }
+}
+async function cloudPull(){
+  const r = await CLOUD.sb.from('app_kv').select('key,value,updated_at');
+  if (r.error) throw r.error;
+  const syncedFlag = 'cloud_synced_' + CLOUD.user.id;
+  const first = !_lsGet.call(localStorage, syncedFlag);
+  const ts = cloudTs(), cloudKeys = new Map();
+  let changed = false;
+  CLOUD.applying = true;
+  try {
+    (r.data || []).forEach(row => {
+      const cms = Date.parse(row.updated_at) || 0;
+      cloudKeys.set(row.key, cms);
+      const local = _lsGet.call(localStorage, row.key);
+      if (first && local != null && row.value != null && local !== row.value){
+        const merged = cloudMergeKey(row.key, local, row.value);
+        _lsSet.call(localStorage, row.key, merged);
+        cloudSetTs(row.key, Date.now()); CLOUD.dirty.add(row.key);
+        if (merged !== local) changed = true;
+      } else if (cms > (ts[row.key] || 0)){
+        if (row.value == null){ if (local != null){ _lsRemove.call(localStorage, row.key); changed = true; } }
+        else if (local !== row.value){ _lsSet.call(localStorage, row.key, row.value); changed = true; }
+        cloudSetTs(row.key, cms);
+      }
+    });
+  } finally { CLOUD.applying = false; }
+  for (let i = 0; i < localStorage.length; i++){
+    const k = localStorage.key(i);
+    if (!cloudSynced(k)) continue;
+    if (!cloudKeys.has(k) || (cloudTs()[k] || 0) > cloudKeys.get(k)){
+      if (!cloudTs()[k]) cloudSetTs(k, Date.now());
+      CLOUD.dirty.add(k);
+    }
+  }
+  _lsSet.call(localStorage, syncedFlag, '1');
+  await cloudPush();
+  return changed;
+}
+
+/* ---- photos & files (IndexedDB blobs -> Supabase Storage) ---- */
+let cloudQ = Promise.resolve();
+function cloudQueue(fn){ cloudQ = cloudQ.then(fn).catch(e => console.warn('[cloud] media', e)); return cloudQ; }
+function cloudUploaded(){ try { return new Set(JSON.parse(_lsGet.call(localStorage, 'cloud_up_' + CLOUD.user.id) || '[]')); } catch(e){ return new Set(); } }
+function cloudSetUploaded(set){ _lsSet.call(localStorage, 'cloud_up_' + CLOUD.user.id, JSON.stringify([...set])); }
+function cloudMetaOf(rec){ const m = {}; for (const k in rec){ if (k !== 'blob') m[k] = rec[k]; } return m; }
+async function cloudShrink(blob){
+  if (!blob || !/^image\/(jpeg|png|webp|heic|heif)/.test(blob.type || '') || blob.size < 1500000) return blob;
+  try {
+    const bmp = await createImageBitmap(blob);
+    const s = Math.min(1, 2200 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas'); c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const out = await new Promise(res => c.toBlob(res, 'image/jpeg', 0.82));
+    return out && out.size < blob.size ? out : blob;
+  } catch(e){ return blob; }
+}
+function cloudMediaPut(store, rec){
+  if (!CLOUD.user || !rec || !rec.id) return;
+  const uidv = CLOUD.user.id;
+  cloudQueue(async () => {
+    const up = cloudUploaded(), path = uidv + '/' + store + '/' + rec.id;
+    if (!up.has(rec.id) && rec.blob){
+      const body = store === 'photos' ? await cloudShrink(rec.blob) : rec.blob;
+      const u = await CLOUD.sb.storage.from('media').upload(path, body, { upsert: true, contentType: body.type || rec.type || 'application/octet-stream' });
+      if (u.error) throw u.error;
+      up.add(rec.id); cloudSetUploaded(up);
+    }
+    const r = await CLOUD.sb.from('app_media').upsert({ user_id: uidv, id: rec.id, store: store, meta: cloudMetaOf(rec), path: path, deleted: false, updated_at: new Date().toISOString() }, { onConflict: 'user_id,id' });
+    if (r.error) throw r.error;
+  });
+}
+function cloudMediaDel(store, id){
+  if (!CLOUD.user) return;
+  const uidv = CLOUD.user.id;
+  cloudQueue(async () => {
+    await CLOUD.sb.from('app_media').upsert({ user_id: uidv, id: id, store: store, meta: {}, deleted: true, updated_at: new Date().toISOString() }, { onConflict: 'user_id,id' });
+    await CLOUD.sb.storage.from('media').remove([uidv + '/' + store + '/' + id]);
+  });
+}
+const _idbPutLocal = idbPut, _idbDelLocal = idbDel;
+idbPut = function(s, rec){ return _idbPutLocal(s, rec).then(r => { if (s === 'photos' || s === 'files') cloudMediaPut(s, rec); return r; }); };
+idbDel = function(s, id){ return _idbDelLocal(s, id).then(r => { if (s === 'photos' || s === 'files') cloudMediaDel(s, id); return r; }); };
+async function cloudPullMedia(){
+  for (let i = 0; i < 100 && !dbReady; i++) await new Promise(r => setTimeout(r, 200));
+  if (!dbReady) return;
+  const rows = [];
+  for (let from = 0; ; from += 1000){
+    const r = await CLOUD.sb.from('app_media').select('id,store,meta,path,deleted').range(from, from + 999);
+    if (r.error) throw r.error;
+    rows.push(...(r.data || [])); if (!r.data || r.data.length < 1000) break;
+  }
+  const lists = { photos: photos, files: files };
+  const cloudIds = new Set(), up = cloudUploaded();
+  let changed = 0;
+  for (const row of rows){
+    const arr = lists[row.store]; if (!arr) continue;
+    cloudIds.add(row.id);
+    const idx = arr.findIndex(x => x.id === row.id);
+    if (row.deleted){
+      if (idx >= 0){ arr.splice(idx, 1); await _idbDelLocal(row.store, row.id); changed++; }
+      continue;
+    }
+    up.add(row.id);
+    if (idx < 0){
+      const d = await CLOUD.sb.storage.from('media').download(row.path);
+      if (d.error || !d.data) continue;
+      const rec = Object.assign({}, row.meta, { id: row.id, blob: d.data });
+      arr.push(rec); await _idbPutLocal(row.store, rec); changed++;
+    } else {
+      const cur = arr[idx], m = row.meta || {};
+      if (JSON.stringify(cloudMetaOf(cur)) !== JSON.stringify(m)){ Object.assign(cur, m); await _idbPutLocal(row.store, cur); changed++; }
+    }
+  }
+  cloudSetUploaded(up);
+  ['photos', 'files'].forEach(s => lists[s].forEach(rec => { if (!cloudIds.has(rec.id)) cloudMediaPut(s, rec); }));
+  if (changed){ try { renderPhotos(); renderFiles(); renderPunch(); } catch(e){} }
+  return changed;
+}
+
+/* ---- orchestration ---- */
+async function cloudSyncAll(firstTime){
+  if (!CLOUD.user || CLOUD.syncing) return;
+  CLOUD.syncing = true; cloudSetStatus('Syncing…');
+  try {
+    const changed = await cloudPull();
+    const last = +(sessionStorage.getItem('cloud_reload') || 0);
+    if (changed && Date.now() - last > 15000){
+      sessionStorage.setItem('cloud_reload', String(Date.now()));
+      toast('Synced from cloud — refreshing');
+      setTimeout(() => location.reload(), 700);
+      return;
+    }
+    await cloudPullMedia();
+    cloudSetStatus('Synced ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }));
+    if (firstTime) toast('Cloud sync on ✓');
+  } catch(e){
+    console.warn('[cloud] sync', e);
+    cloudSetStatus(navigator.onLine === false ? 'Offline — will sync when back online' : 'Sync error — tap Sync Now');
+  } finally { CLOUD.syncing = false; }
+}
+async function cloudInit(){
+  cloudRenderCard();
+  if (!CLOUD.sb){ cloudSetStatus('Cloud unavailable'); return; }
+  const { data } = await CLOUD.sb.auth.getSession();
+  CLOUD.user = data && data.session ? data.session.user : null;
+  cloudRenderCard();
+  CLOUD.sb.auth.onAuthStateChange((ev, s) => { CLOUD.user = s ? s.user : null; cloudRenderCard(); });
+  if (CLOUD.user) await cloudSyncAll(false);
+  else {
+    cloudSetStatus('Not signed in');
+    const k = 'cloud_nudge_' + todayStr();
+    if (!sessionStorage.getItem(k)){ sessionStorage.setItem(k, '1'); setTimeout(() => toast('Sign in under Projects to back up & sync'), 2500); }
+  }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && CLOUD.user) cloudSyncAll(false); else if (document.visibilityState === 'hidden') cloudPush(); });
+window.addEventListener('online', () => { if (CLOUD.user) cloudPush(); });
+setTimeout(() => { CLOUD.quiet = false; cloudInit(); }, 800);
 </script>
 </body>
 </html>
